@@ -1,0 +1,9 @@
+---
+- name: Join worker to Kubernetes cluster
+  ansible.builtin.command: >-
+    {{ hostvars[groups['control_plane'][0]].kubernetes_join_command }}
+    --cri-socket={{ containerd_socket }}
+    --node-name={{ inventory_hostname }}
+  args:
+    creates: /etc/kubernetes/kubelet.conf
+  no_log: true

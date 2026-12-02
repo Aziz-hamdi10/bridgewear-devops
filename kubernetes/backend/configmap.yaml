@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+
+metadata:
+  name: backend-config
+  namespace: bridgewear
+
+data:
+  PORT: "3000"
+  NODE_ENV: "production"

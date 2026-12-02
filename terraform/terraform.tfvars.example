@@ -1,0 +1,9 @@
+aws_region = "us-east-1"
+admin_cidr = "203.0.113.10/32" # REPLACE with your public IPv4 /32
+key_name = "vockey" # existing regional EC2 key pair
+create_instances = false
+worker_count = 1
+instance_type = "t3.medium"
+root_disk_gib = 20
+nodeport = 30080
+enable_app_access = false

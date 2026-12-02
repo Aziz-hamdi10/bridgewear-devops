@@ -1,0 +1,65 @@
+# Node.js
+node_modules/
+npm-debug.log*
+coverage/
+uploads/
+
+# Flutter
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+.pub-cache/
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.jks
+*kubeconfig*
+*credentials*
+*secret*.yaml
+*secret*.yml
+.aws/
+.kube/
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+*.tfvars.json
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+
+# Ansible
+*.retry
+inventory.ini
+inventory-jenkins.ini
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# System
+.DS_Store
+Thumbs.db
+# Python virtual environments
+.venv/
+.venv-*/
+venv/
+env/
+__pycache__/
+*.pyc
+
+# Python security analysis
+.semgrep/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

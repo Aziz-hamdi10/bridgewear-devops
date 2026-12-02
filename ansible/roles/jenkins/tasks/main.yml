@@ -1,0 +1,199 @@
+
+---
+# ==========================================
+# 1. Base packages and Java
+# ==========================================
+
+- name: Install required packages
+  ansible.builtin.apt:
+    name:
+      - curl
+      - wget
+      - git
+      - ca-certificates
+      - gnupg
+      - fontconfig
+      - openjdk-21-jdk
+      - unzip
+      - acl
+    state: present
+    update_cache: true
+
+- name: Create APT keyrings directory
+  ansible.builtin.file:
+    path: /etc/apt/keyrings
+    state: directory
+    mode: '0755'
+
+# ==========================================
+# 2. Jenkins installation
+# ==========================================
+
+- name: Download Jenkins GPG key
+  ansible.builtin.get_url:
+    url: https://pkg.jenkins.io/debian-stable/jenkins.io-2026.key
+    dest: /etc/apt/keyrings/jenkins.asc
+    mode: '0644'
+
+- name: Add Jenkins repository
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/jenkins.asc] https://pkg.jenkins.io/debian-stable binary/"
+    filename: jenkins
+    state: present
+
+- name: Install Jenkins
+  ansible.builtin.apt:
+    name: jenkins
+    state: present
+    update_cache: true
+
+# ==========================================
+# 3. Docker installation
+# ==========================================
+
+- name: Download Docker GPG key
+  ansible.builtin.get_url:
+    url: https://download.docker.com/linux/ubuntu/gpg
+    dest: /etc/apt/keyrings/docker.asc
+    mode: '0644'
+
+- name: Add Docker repository
+  ansible.builtin.apt_repository:
+    repo: "deb [arch=amd64 signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu noble stable"
+    filename: docker
+    state: present
+
+- name: Install Docker Engine
+  ansible.builtin.apt:
+    name:
+      - docker-ce
+      - docker-ce-cli
+      - containerd.io
+      - docker-buildx-plugin
+      - docker-compose-plugin
+    state: present
+    update_cache: true
+
+- name: Enable Docker service
+  ansible.builtin.systemd:
+    name: docker
+    enabled: true
+    state: started
+
+- name: Add Jenkins user to Docker group
+  ansible.builtin.user:
+    name: jenkins
+    groups: docker
+    append: true
+  register: jenkins_docker_group
+
+- name: Add Ubuntu user to Docker group
+  ansible.builtin.user:
+    name: ubuntu
+    groups: docker
+    append: true
+
+# ==========================================
+# 4. Kubectl installation
+# ==========================================
+
+- name: Download Kubernetes GPG key
+  ansible.builtin.get_url:
+    url: https://pkgs.k8s.io/core:/stable:/v1.35/deb/Release.key
+    dest: /etc/apt/keyrings/kubernetes.asc
+    mode: '0644'
+
+- name: Add Kubernetes repository
+  ansible.builtin.apt_repository:
+    repo: "deb [signed-by=/etc/apt/keyrings/kubernetes.asc] https://pkgs.k8s.io/core:/stable:/v1.35/deb/ /"
+    filename: kubernetes
+    state: present
+
+- name: Install kubectl
+  ansible.builtin.apt:
+    name: kubectl
+    state: present
+    update_cache: true
+
+# ==========================================
+# 5. Helm installation
+# ==========================================
+
+- name: Download Helm installation script
+  ansible.builtin.get_url:
+    url: https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-4
+    dest: /tmp/get_helm.sh
+    mode: '0755'
+
+- name: Install Helm
+  ansible.builtin.command: /tmp/get_helm.sh
+  args:
+    creates: /usr/local/bin/helm
+
+# ==========================================
+# 6. Start Jenkins
+# ==========================================
+
+- name: Enable and start Jenkins
+  ansible.builtin.systemd:
+    name: jenkins
+    enabled: true
+    state: started
+
+- name: Restart Jenkins after group modification
+  ansible.builtin.systemd:
+    name: jenkins
+    state: restarted
+  when: jenkins_docker_group.changed
+
+- name: Wait for Jenkins port
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: 8080
+    timeout: 180
+
+# ==========================================
+# 7. Verify installed tools
+# ==========================================
+
+- name: Verify installed tools
+  ansible.builtin.command: "{{ item }}"
+  loop:
+    - java -version
+    - docker --version
+    - helm version
+    - kubectl version --client
+  register: installed_tools
+  changed_when: false
+
+- name: Display installed tools
+  ansible.builtin.debug:
+    msg: "{{ item.stdout_lines + item.stderr_lines }}"
+  loop: "{{ installed_tools.results }}"
+
+# ==========================================
+# 8. Verify Jenkins Docker permissions
+# ==========================================
+
+- name: Verify Jenkins Docker access
+  ansible.builtin.command: docker info
+  become: true
+  become_user: jenkins
+  changed_when: false
+
+# ==========================================
+# 9. Verify Jenkins HTTP service
+# ==========================================
+
+- name: Verify Jenkins HTTP availability
+  ansible.builtin.uri:
+    url: http://127.0.0.1:8080/login
+    status_code: 200
+  register: jenkins_http
+  retries: 10
+  delay: 5
+  until: jenkins_http.status | default(0) == 200
+
+- name: Display installation success
+  ansible.builtin.debug:
+    msg: "Jenkins, Java, Docker, Helm and kubectl are installed successfully."

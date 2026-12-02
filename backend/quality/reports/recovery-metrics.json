@@ -1,0 +1,17 @@
+{
+  "injectedWriteFailure": {
+    "httpStatus": 500,
+    "retryStatus": 201
+  },
+  "mongoOutage": {
+    "beforeStatus": 200,
+    "persistedId": "6b087c72de768bb574de140e",
+    "duringStatus": 500,
+    "failureResponseMs": 2538,
+    "afterStatus": 200,
+    "restartToFirstSuccessMs": 1536,
+    "observedOutageMs": 4073,
+    "originalRecordPreserved": true,
+    "afterWriteStatus": 201
+  }
+}

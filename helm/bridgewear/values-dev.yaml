@@ -1,0 +1,9 @@
+# Existing Minikube environment. Reuse secret and persistent volume.
+backend:
+  secret:
+    create: false
+frontend:
+  replicas: 2
+mongodb:
+  persistence:
+    create: false

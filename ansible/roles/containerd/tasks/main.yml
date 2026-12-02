@@ -1,0 +1,25 @@
+---
+- name: Install containerd
+  ansible.builtin.apt:
+    name: containerd
+    state: present
+- name: Create configuration directory
+  ansible.builtin.file:
+    path: /etc/containerd
+    state: directory
+    mode: '0755'
+- name: Generate default configuration from installed runtime
+  ansible.builtin.command: containerd config default
+  register: containerd_default
+  changed_when: false
+- name: Configure containerd with systemd cgroups and CRI enabled
+  ansible.builtin.copy:
+    dest: /etc/containerd/config.toml
+    mode: '0644'
+    content: "{{ containerd_default.stdout | regex_replace('SystemdCgroup\\s*=\\s*false', 'SystemdCgroup = true') }}\n"
+  register: containerd_config
+- name: Enable and start containerd
+  ansible.builtin.systemd:
+    name: containerd
+    enabled: true
+    state: "{{ 'restarted' if containerd_config.changed else 'started' }}"

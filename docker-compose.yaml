@@ -1,0 +1,17 @@
+include:
+  - path: ./backend/docker-compose.yml
+    env_file: ./backend/.env
+
+services:
+  frontend:
+    build:
+      context: ./projectdevwebpart
+      dockerfile: Dockerfile
+      args:
+        API_URL: http://localhost:3000
+    container_name: bridgewear-frontend
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    restart: unless-stopped

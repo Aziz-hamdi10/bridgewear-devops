@@ -1,0 +1,14 @@
+# Illustrative profile only: configure registry, authenticated MongoDB,
+# external secret, storage, TLS and DNS before production deployment.
+backend:
+  image: registry.example.com/bridgewear-backend
+  pullPolicy: IfNotPresent
+  hpa:
+    minReplicas: 3
+    maxReplicas: 10
+frontend:
+  image: registry.example.com/bridgewear-frontend
+  pullPolicy: IfNotPresent
+  replicas: 3
+ingress:
+  host: bridgewear.example.com

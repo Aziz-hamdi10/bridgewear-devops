@@ -1,0 +1,4 @@
+.git/
+*.zip
+*.tmp
+README.md
