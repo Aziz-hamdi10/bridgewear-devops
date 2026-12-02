@@ -18,8 +18,8 @@ pipeline {
         booleanParam(name: 'RUN_INTEGRATION_TESTS', defaultValue: false, description: 'Run backend integration tests')
         booleanParam(name: 'RUN_FRONTEND_TESTS', defaultValue: false, description: 'Run Flutter frontend tests')
         booleanParam(name: 'PUSH_IMAGES', defaultValue: true, description: 'Push images to Docker Hub')
-        booleanParam(name: 'DEPLOY_TO_AWS', defaultValue: false, description: 'Deploy to Kubernetes AWS')
-        booleanParam(name: 'LAB_MODE', defaultValue: false, description: 'Allow deployment to restricted laboratory with synthetic data only')
+        booleanParam(name: 'DEPLOY_TO_AWS', defaultValue: true, description: 'Deploy to Kubernetes AWS')
+        booleanParam(name: 'LAB_MODE', defaultValue: true, description: 'Allow deployment to restricted laboratory with synthetic data only')
     }
 
     environment {
