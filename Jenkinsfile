@@ -11,7 +11,36 @@ pipeline {
         buildDiscarder(logRotator(numToKeepStr: '10'))
     }
 
+    // ==========================================
+    // PIPELINE PARAMETERS
+    // ==========================================
+
     parameters {
+
+        booleanParam(
+            name: 'RUN_UNIT_TESTS',
+            defaultValue: true,
+            description: 'Run backend unit tests'
+        )
+
+        booleanParam(
+            name: 'RUN_INTEGRATION_TESTS',
+            defaultValue: true,
+            description: 'Run backend integration tests'
+        )
+
+        booleanParam(
+            name: 'RUN_FRONTEND_TESTS',
+            defaultValue: true,
+            description: 'Run Flutter frontend tests'
+        )
+
+        booleanParam(
+            name: 'PUSH_IMAGES',
+            defaultValue: true,
+            description: 'Push Docker images to Docker Hub'
+        )
+
         booleanParam(
             name: 'DEPLOY_TO_AWS',
             defaultValue: false,
@@ -19,7 +48,12 @@ pipeline {
         )
     }
 
+    // ==========================================
+    // ENVIRONMENT VARIABLES
+    // ==========================================
+
     environment {
+
         DOCKERHUB_USER = 'azizhamdii'
 
         BACKEND_IMAGE = 'azizhamdii/bridgewear-backend'
@@ -30,20 +64,26 @@ pipeline {
         HELM_CHART = 'helm/bridgewear'
 
         API_URL = '/api'
+
+        NODE_IMAGE = 'node:22-bookworm'
     }
 
     stages {
 
         // ==========================================
-        // 1. CHECKOUT SOURCE CODE
+        // 1. CHECKOUT
         // ==========================================
 
         stage('Checkout') {
+
             steps {
+
+                deleteDir()
 
                 checkout scm
 
                 script {
+
                     def gitCommit = sh(
                         script: 'git rev-parse --short HEAD',
                         returnStdout: true
@@ -63,11 +103,13 @@ pipeline {
         }
 
         // ==========================================
-        // 2. CHECK INSTALLED TOOLS
+        // 2. CHECK TOOLS
         // ==========================================
 
         stage('Check Tools') {
+
             steps {
+
                 sh '''
                     git --version
                     docker --version
@@ -80,14 +122,35 @@ pipeline {
                     echo "Docker disk usage:"
                     docker system df
                 '''
+
+                script {
+                    if (params.DEPLOY_TO_AWS && !params.PUSH_IMAGES) {
+                        error('Deployment requires PUSH_IMAGES=true')
+                    }
+
+                    if (params.DEPLOY_TO_AWS &&
+                        (!params.RUN_UNIT_TESTS ||
+                         !params.RUN_INTEGRATION_TESTS ||
+                         !params.RUN_FRONTEND_TESTS)) {
+                        error('AWS deployment requires all test options to be enabled')
+                    }
+                }
             }
         }
 
         // ==========================================
-        // 3. BACKEND UNIT TESTS
+        // 3. INSTALL BACKEND DEPENDENCIES
         // ==========================================
 
-        stage('Backend - Unit Tests') {
+        stage('Backend - Install Dependencies') {
+
+            when {
+                expression {
+                    return params.RUN_UNIT_TESTS ||
+                           params.RUN_INTEGRATION_TESTS
+                }
+            }
+
             steps {
 
                 dir('backend') {
@@ -100,10 +163,43 @@ pipeline {
                             -e NODE_ENV=test \
                             -v "$PWD:/app" \
                             -w /app \
-                            node:22-bookworm \
+                            "$NODE_IMAGE" \
                             sh -ec '
                                 mkdir -p quality/reports
                                 npm ci --include=dev
+                            '
+                    '''
+                }
+            }
+        }
+
+        // ==========================================
+        // 4. BACKEND UNIT TESTS
+        // ==========================================
+
+        stage('Backend - Unit Tests') {
+
+            when {
+                expression {
+                    return params.RUN_UNIT_TESTS
+                }
+            }
+
+            steps {
+
+                dir('backend') {
+
+                    sh '''
+                        docker run --rm \
+                            --user "$(id -u):$(id -g)" \
+                            -e HOME=/tmp \
+                            -e CI=true \
+                            -e NODE_ENV=test \
+                            -v "$PWD:/app" \
+                            -w /app \
+                            "$NODE_IMAGE" \
+                            sh -ec '
+                                mkdir -p quality/reports
                                 npm run test:report
                             '
                     '''
@@ -112,10 +208,17 @@ pipeline {
         }
 
         // ==========================================
-        // 4. BACKEND INTEGRATION TESTS
+        // 5. BACKEND INTEGRATION TESTS
         // ==========================================
 
         stage('Backend - Integration Tests') {
+
+            when {
+                expression {
+                    return params.RUN_INTEGRATION_TESTS
+                }
+            }
+
             steps {
 
                 dir('backend') {
@@ -128,7 +231,7 @@ pipeline {
                             -e NODE_ENV=test \
                             -v "$PWD:/app" \
                             -w /app \
-                            node:22-bookworm \
+                            "$NODE_IMAGE" \
                             sh -ec '
                                 mkdir -p quality/reports
                                 npm run test:integration:report
@@ -139,10 +242,71 @@ pipeline {
         }
 
         // ==========================================
-        // 5. HELM CHART VALIDATION
+        // 6. FRONTEND FLUTTER TESTS
+        // ==========================================
+
+        stage('Frontend - Flutter Tests') {
+
+            when {
+                expression {
+                    return params.RUN_FRONTEND_TESTS
+                }
+            }
+
+            steps {
+
+                dir('projectdevwebpart') {
+
+                    sh '''
+                        echo "Checking Flutter test files..."
+
+                        if [ -d test ] && \
+                           [ -n "$(find test -type f -name '*_test.dart' -print -quit)" ]; then
+
+                            echo "Flutter tests detected"
+
+                            FLUTTER_IMAGE=$(awk '
+                                toupper($1) == "FROM" &&
+                                tolower($2) ~ /flutter/ {
+                                    print $2
+                                    exit
+                                }
+                            ' Dockerfile)
+
+                            if [ -z "$FLUTTER_IMAGE" ]; then
+                                echo "Unable to detect Flutter SDK image"
+                                exit 1
+                            fi
+
+                            echo "Flutter SDK image: $FLUTTER_IMAGE"
+
+                            docker run --rm \
+                                -v "$PWD:/app" \
+                                -w /app \
+                                "$FLUTTER_IMAGE" \
+                                sh -ec '
+                                    flutter --version
+                                    flutter pub get
+                                    flutter test
+                                '
+
+                        else
+
+                            echo "No Flutter unit or widget tests found"
+                            echo "Frontend tests are not applicable"
+
+                        fi
+                    '''
+                }
+            }
+        }
+
+        // ==========================================
+        // 7. HELM VALIDATION
         // ==========================================
 
         stage('Helm Validation') {
+
             steps {
 
                 sh '''
@@ -172,10 +336,11 @@ pipeline {
         }
 
         // ==========================================
-        // 6. BUILD BACKEND DOCKER IMAGE
+        // 8. BUILD BACKEND IMAGE
         // ==========================================
 
         stage('Docker Build - Backend') {
+
             steps {
 
                 sh '''
@@ -192,10 +357,11 @@ pipeline {
         }
 
         // ==========================================
-        // 7. BUILD FRONTEND DOCKER IMAGE
+        // 9. BUILD FRONTEND IMAGE
         // ==========================================
 
         stage('Docker Build - Frontend') {
+
             steps {
 
                 sh '''
@@ -213,10 +379,17 @@ pipeline {
         }
 
         // ==========================================
-        // 8. PUSH IMAGES TO DOCKER HUB
+        // 10. PUSH DOCKER IMAGES
         // ==========================================
 
         stage('Docker Hub - Push Images') {
+
+            when {
+                expression {
+                    return params.PUSH_IMAGES
+                }
+            }
+
             steps {
 
                 withCredentials([
@@ -253,7 +426,7 @@ pipeline {
         }
 
         // ==========================================
-        // 9. DEPLOY TO KUBERNETES AWS
+        // 11. DEPLOY TO KUBERNETES AWS
         // ==========================================
 
         stage('Deploy to Kubernetes AWS') {
@@ -296,7 +469,7 @@ pipeline {
         }
 
         // ==========================================
-        // 10. VERIFY KUBERNETES DEPLOYMENT
+        // 12. VERIFY DEPLOYMENT
         // ==========================================
 
         stage('Verify Deployment') {
@@ -329,19 +502,11 @@ pipeline {
                             -n "$K8S_NAMESPACE" \
                             --timeout=300s
 
-                        echo "Checking Kubernetes pods..."
-
                         kubectl get pods -n "$K8S_NAMESPACE" -o wide
-
-                        echo "Checking Kubernetes services..."
 
                         kubectl get services -n "$K8S_NAMESPACE"
 
-                        echo "Checking Helm release..."
-
                         helm list -n "$K8S_NAMESPACE"
-
-                        echo "Checking Helm history..."
 
                         helm history "$HELM_RELEASE" \
                             -n "$K8S_NAMESPACE"
@@ -353,9 +518,9 @@ pipeline {
         }
     }
 
-    // ==============================================
+    // ==========================================
     // POST BUILD ACTIONS
-    // ==============================================
+    // ==========================================
 
     post {
 
@@ -375,15 +540,25 @@ pipeline {
                 df -h
                 echo "================================"
             '''
+
+            script {
+                echo "Unit tests enabled: ${params.RUN_UNIT_TESTS}"
+                echo "Integration tests enabled: ${params.RUN_INTEGRATION_TESTS}"
+                echo "Frontend tests enabled: ${params.RUN_FRONTEND_TESTS}"
+                echo "Docker push enabled: ${params.PUSH_IMAGES}"
+                echo "AWS deployment enabled: ${params.DEPLOY_TO_AWS}"
+            }
         }
 
         success {
+
             echo '================================'
             echo 'BRIDGEWEAR PIPELINE SUCCESS'
             echo '================================'
         }
 
         failure {
+
             echo '================================'
             echo 'BRIDGEWEAR PIPELINE FAILED'
             echo 'Check the failed stage logs'
@@ -391,6 +566,7 @@ pipeline {
         }
 
         aborted {
+
             echo 'BRIDGEWEAR PIPELINE ABORTED'
         }
     }
