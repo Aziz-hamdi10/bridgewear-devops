@@ -1,0 +1,11 @@
+.git
+.dart_tool
+build
+.idea
+.vscode
+.env
+.env.*
+*.log
+*.iml
+*.pem
+*.key
