@@ -20,7 +20,6 @@ pipeline {
     }
 
     environment {
-
         DOCKERHUB_USER = 'azizhamdii'
 
         BACKEND_IMAGE = 'azizhamdii/bridgewear-backend'
@@ -35,24 +34,37 @@ pipeline {
 
     stages {
 
+        // ==========================================
+        // 1. CHECKOUT SOURCE CODE
+        // ==========================================
+
         stage('Checkout') {
             steps {
 
                 checkout scm
 
                 script {
-                    env.IMAGE_TAG = "${env.BUILD_NUMBER}-${sh(
+                    def gitCommit = sh(
                         script: 'git rev-parse --short HEAD',
                         returnStdout: true
-                    ).trim()}"
+                    ).trim()
+
+                    env.IMAGE_TAG = "${env.BUILD_NUMBER}-${gitCommit}"
                 }
 
                 sh '''
-                    echo "Image tag: $IMAGE_TAG"
+                    echo "================================"
+                    echo "Git commit:"
                     git log -1 --oneline
+                    echo "Docker image tag: $IMAGE_TAG"
+                    echo "================================"
                 '''
             }
         }
+
+        // ==========================================
+        // 2. CHECK INSTALLED TOOLS
+        // ==========================================
 
         stage('Check Tools') {
             steps {
@@ -61,10 +73,19 @@ pipeline {
                     docker --version
                     kubectl version --client
                     helm version
+
+                    echo "Available disk space:"
+                    df -h
+
+                    echo "Docker disk usage:"
                     docker system df
                 '''
             }
         }
+
+        // ==========================================
+        // 3. BACKEND UNIT TESTS
+        // ==========================================
 
         stage('Backend - Unit Tests') {
             steps {
@@ -90,6 +111,10 @@ pipeline {
             }
         }
 
+        // ==========================================
+        // 4. BACKEND INTEGRATION TESTS
+        // ==========================================
+
         stage('Backend - Integration Tests') {
             steps {
 
@@ -113,10 +138,16 @@ pipeline {
             }
         }
 
+        // ==========================================
+        // 5. HELM CHART VALIDATION
+        // ==========================================
+
         stage('Helm Validation') {
             steps {
 
                 sh '''
+                    echo "Validating Helm chart..."
+
                     helm lint "$HELM_CHART" \
                         --set backend.image="$BACKEND_IMAGE" \
                         --set-string backend.tag="$IMAGE_TAG" \
@@ -134,32 +165,56 @@ pipeline {
                         --set-string frontend.tag="$IMAGE_TAG" \
                         --set frontend.pullPolicy=IfNotPresent \
                         > rendered-ci.yaml
+
+                    echo "Helm validation completed"
                 '''
             }
         }
+
+        // ==========================================
+        // 6. BUILD BACKEND DOCKER IMAGE
+        // ==========================================
 
         stage('Docker Build - Backend') {
             steps {
 
                 sh '''
+                    echo "Building backend image..."
+
                     docker build \
                         -t "$BACKEND_IMAGE:$IMAGE_TAG" \
                         ./backend
+
+                    echo "Backend image created:"
+                    echo "$BACKEND_IMAGE:$IMAGE_TAG"
                 '''
             }
         }
+
+        // ==========================================
+        // 7. BUILD FRONTEND DOCKER IMAGE
+        // ==========================================
 
         stage('Docker Build - Frontend') {
             steps {
 
                 sh '''
+                    echo "Building frontend image..."
+
                     docker build \
                         --build-arg API_URL="$API_URL" \
                         -t "$FRONTEND_IMAGE:$IMAGE_TAG" \
                         ./projectdevwebpart
+
+                    echo "Frontend image created:"
+                    echo "$FRONTEND_IMAGE:$IMAGE_TAG"
                 '''
             }
         }
+
+        // ==========================================
+        // 8. PUSH IMAGES TO DOCKER HUB
+        // ==========================================
 
         stage('Docker Hub - Push Images') {
             steps {
@@ -183,15 +238,23 @@ pipeline {
                             -u "$DOCKER_USER" \
                             --password-stdin
 
+                        echo "Pushing backend image..."
                         docker push "$BACKEND_IMAGE:$IMAGE_TAG"
 
+                        echo "Pushing frontend image..."
                         docker push "$FRONTEND_IMAGE:$IMAGE_TAG"
 
                         docker logout
+
+                        echo "Docker Hub push completed"
                     '''
                 }
             }
         }
+
+        // ==========================================
+        // 9. DEPLOY TO KUBERNETES AWS
+        // ==========================================
 
         stage('Deploy to Kubernetes AWS') {
 
@@ -211,6 +274,8 @@ pipeline {
                 ]) {
 
                     sh '''
+                        echo "Deploying Bridgewear to AWS..."
+
                         helm upgrade --install \
                             "$HELM_RELEASE" "$HELM_CHART" \
                             --namespace "$K8S_NAMESPACE" \
@@ -223,10 +288,16 @@ pipeline {
                             --wait \
                             --timeout 10m \
                             --rollback-on-failure
+
+                        echo "Helm deployment completed"
                     '''
                 }
             }
         }
+
+        // ==========================================
+        // 10. VERIFY KUBERNETES DEPLOYMENT
+        // ==========================================
 
         stage('Verify Deployment') {
 
@@ -246,27 +317,45 @@ pipeline {
                 ]) {
 
                     sh '''
+                        echo "Checking backend rollout..."
+
                         kubectl rollout status deployment/backend \
                             -n "$K8S_NAMESPACE" \
                             --timeout=300s
+
+                        echo "Checking frontend rollout..."
 
                         kubectl rollout status deployment/frontend \
                             -n "$K8S_NAMESPACE" \
                             --timeout=300s
 
-                        kubectl get pods -n "$K8S_NAMESPACE"
+                        echo "Checking Kubernetes pods..."
+
+                        kubectl get pods -n "$K8S_NAMESPACE" -o wide
+
+                        echo "Checking Kubernetes services..."
 
                         kubectl get services -n "$K8S_NAMESPACE"
 
+                        echo "Checking Helm release..."
+
                         helm list -n "$K8S_NAMESPACE"
+
+                        echo "Checking Helm history..."
 
                         helm history "$HELM_RELEASE" \
                             -n "$K8S_NAMESPACE"
+
+                        echo "Deployment verification completed"
                     '''
                 }
             }
         }
     }
+
+    // ==============================================
+    // POST BUILD ACTIONS
+    // ==============================================
 
     post {
 
@@ -278,17 +367,31 @@ pipeline {
             )
 
             sh '''
-                echo "Docker disk usage:"
+                echo "================================"
+                echo "Final Docker disk usage:"
                 docker system df || true
+
+                echo "Available disk space:"
+                df -h
+                echo "================================"
             '''
         }
 
         success {
+            echo '================================'
             echo 'BRIDGEWEAR PIPELINE SUCCESS'
+            echo '================================'
         }
 
         failure {
+            echo '================================'
             echo 'BRIDGEWEAR PIPELINE FAILED'
+            echo 'Check the failed stage logs'
+            echo '================================'
+        }
+
+        aborted {
+            echo 'BRIDGEWEAR PIPELINE ABORTED'
         }
     }
 }
