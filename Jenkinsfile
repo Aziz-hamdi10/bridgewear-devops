@@ -46,6 +46,12 @@ pipeline {
             defaultValue: false,
             description: 'Deploy application to Kubernetes AWS'
         )
+
+        booleanParam(
+            name: 'LAB_MODE',
+            defaultValue: false,
+            description: 'Allow deployment to restricted laboratory environment'
+        )
     }
 
     // ==========================================
@@ -71,7 +77,7 @@ pipeline {
     stages {
 
         // ==========================================
-        // 1. CHECKOUT
+        // 1. CHECKOUT SOURCE CODE
         // ==========================================
 
         stage('Checkout') {
@@ -103,7 +109,7 @@ pipeline {
         }
 
         // ==========================================
-        // 2. CHECK TOOLS
+        // 2. CHECK TOOLS AND PARAMETERS
         // ==========================================
 
         stage('Check Tools') {
@@ -124,16 +130,35 @@ pipeline {
                 '''
 
                 script {
+
                     if (params.DEPLOY_TO_AWS && !params.PUSH_IMAGES) {
                         error('Deployment requires PUSH_IMAGES=true')
                     }
 
-                    if (params.DEPLOY_TO_AWS &&
-                        (!params.RUN_UNIT_TESTS ||
-                         !params.RUN_INTEGRATION_TESTS ||
-                         !params.RUN_FRONTEND_TESTS)) {
-                        error('AWS deployment requires all test options to be enabled')
+                    if (params.DEPLOY_TO_AWS && !params.LAB_MODE) {
+
+                        if (!params.RUN_UNIT_TESTS ||
+                            !params.RUN_INTEGRATION_TESTS ||
+                            !params.RUN_FRONTEND_TESTS) {
+
+                            error('Deployment requires all tests to be enabled')
+                        }
                     }
+
+                    if (params.LAB_MODE) {
+                        echo '================================'
+                        echo 'WARNING: LAB MODE ENABLED'
+                        echo 'Use synthetic data and restricted network access'
+                        echo 'Skipped tests do not validate application security'
+                        echo '================================'
+                    }
+
+                    echo "Unit tests: ${params.RUN_UNIT_TESTS}"
+                    echo "Integration tests: ${params.RUN_INTEGRATION_TESTS}"
+                    echo "Frontend tests: ${params.RUN_FRONTEND_TESTS}"
+                    echo "Docker push: ${params.PUSH_IMAGES}"
+                    echo "AWS deployment: ${params.DEPLOY_TO_AWS}"
+                    echo "Lab mode: ${params.LAB_MODE}"
                 }
             }
         }
@@ -265,25 +290,15 @@ pipeline {
 
                             echo "Flutter tests detected"
 
-                            FLUTTER_IMAGE=$(awk '
-                                toupper($1) == "FROM" &&
-                                tolower($2) ~ /flutter/ {
-                                    print $2
-                                    exit
-                                }
-                            ' Dockerfile)
-
-                            if [ -z "$FLUTTER_IMAGE" ]; then
-                                echo "Unable to detect Flutter SDK image"
-                                exit 1
-                            fi
-
-                            echo "Flutter SDK image: $FLUTTER_IMAGE"
+                            docker build \
+                                --target builder \
+                                --build-arg API_URL="$API_URL" \
+                                -t "bridgewear-flutter-ci:$IMAGE_TAG" \
+                                .
 
                             docker run --rm \
-                                -v "$PWD:/app" \
                                 -w /app \
-                                "$FLUTTER_IMAGE" \
+                                "bridgewear-flutter-ci:$IMAGE_TAG" \
                                 sh -ec '
                                     flutter --version
                                     flutter pub get
@@ -302,7 +317,7 @@ pipeline {
         }
 
         // ==========================================
-        // 7. HELM VALIDATION
+        // 7. HELM CHART VALIDATION
         // ==========================================
 
         stage('Helm Validation') {
@@ -336,7 +351,7 @@ pipeline {
         }
 
         // ==========================================
-        // 8. BUILD BACKEND IMAGE
+        // 8. BUILD BACKEND DOCKER IMAGE
         // ==========================================
 
         stage('Docker Build - Backend') {
@@ -357,7 +372,7 @@ pipeline {
         }
 
         // ==========================================
-        // 9. BUILD FRONTEND IMAGE
+        // 9. BUILD FRONTEND DOCKER IMAGE
         // ==========================================
 
         stage('Docker Build - Frontend') {
@@ -379,7 +394,7 @@ pipeline {
         }
 
         // ==========================================
-        // 10. PUSH DOCKER IMAGES
+        // 10. PUSH IMAGES TO DOCKER HUB
         // ==========================================
 
         stage('Docker Hub - Push Images') {
@@ -426,7 +441,64 @@ pipeline {
         }
 
         // ==========================================
-        // 11. DEPLOY TO KUBERNETES AWS
+        // 11. KUBERNETES PRE-DEPLOYMENT CHECK
+        // ==========================================
+
+        stage('Kubernetes - Pre Deployment Check') {
+
+            when {
+                expression {
+                    return params.DEPLOY_TO_AWS
+                }
+            }
+
+            steps {
+
+                withCredentials([
+                    file(
+                        credentialsId: 'kubernetes-kubeconfig',
+                        variable: 'KUBECONFIG'
+                    )
+                ]) {
+
+                    sh '''
+                        echo "Checking Kubernetes connection..."
+
+                        kubectl get pods -n "$K8S_NAMESPACE"
+
+                        echo "Checking deployment permissions..."
+
+                        kubectl auth can-i patch deployments \
+                            -n "$K8S_NAMESPACE"
+
+                        kubectl auth can-i create secrets \
+                            -n "$K8S_NAMESPACE"
+
+                        kubectl auth can-i watch pods \
+                            -n "$K8S_NAMESPACE"
+
+                        echo "Checking existing Helm release..."
+
+                        helm status "$HELM_RELEASE" \
+                            -n "$K8S_NAMESPACE"
+
+                        echo "Checking persistent storage..."
+
+                        kubectl get pvc mongodb-pvc \
+                            -n "$K8S_NAMESPACE"
+
+                        echo "Checking current application images..."
+
+                        kubectl get deployments \
+                            -n "$K8S_NAMESPACE" \
+                            -o custom-columns='NAME:.metadata.name,IMAGE:.spec.template.spec.containers[*].image'
+                    '''
+                }
+            }
+        }
+
+        // ==========================================
+        // 12. DEPLOY TO KUBERNETES AWS
         // ==========================================
 
         stage('Deploy to Kubernetes AWS') {
@@ -447,7 +519,11 @@ pipeline {
                 ]) {
 
                     sh '''
-                        echo "Deploying Bridgewear to AWS..."
+                        echo "================================"
+                        echo "Deploying Bridgewear to AWS"
+                        echo "Backend: $BACKEND_IMAGE:$IMAGE_TAG"
+                        echo "Frontend: $FRONTEND_IMAGE:$IMAGE_TAG"
+                        echo "================================"
 
                         helm upgrade --install \
                             "$HELM_RELEASE" "$HELM_CHART" \
@@ -458,9 +534,14 @@ pipeline {
                             --set frontend.image="$FRONTEND_IMAGE" \
                             --set-string frontend.tag="$IMAGE_TAG" \
                             --set frontend.pullPolicy=IfNotPresent \
+                            --set backend.secret.create=false \
+                            --set backend.secret.name=backend-secret \
+                            --set mongodb.persistence.create=false \
+                            --set mongodb.persistence.claimName=mongodb-pvc \
                             --wait \
                             --timeout 10m \
-                            --rollback-on-failure
+                            --rollback-on-failure \
+                            --history-max 10
 
                         echo "Helm deployment completed"
                     '''
@@ -469,7 +550,7 @@ pipeline {
         }
 
         // ==========================================
-        // 12. VERIFY DEPLOYMENT
+        // 13. VERIFY KUBERNETES DEPLOYMENT
         // ==========================================
 
         stage('Verify Deployment') {
@@ -502,16 +583,55 @@ pipeline {
                             -n "$K8S_NAMESPACE" \
                             --timeout=300s
 
-                        kubectl get pods -n "$K8S_NAMESPACE" -o wide
+                        echo "Checking MongoDB..."
 
-                        kubectl get services -n "$K8S_NAMESPACE"
+                        kubectl rollout status statefulset/mongodb \
+                            -n "$K8S_NAMESPACE" \
+                            --timeout=300s
 
-                        helm list -n "$K8S_NAMESPACE"
+                        echo "Checking deployed images..."
+
+                        ACTUAL_BACKEND=$(kubectl get deployment backend \
+                            -n "$K8S_NAMESPACE" \
+                            -o jsonpath='{.spec.template.spec.containers[0].image}')
+
+                        ACTUAL_FRONTEND=$(kubectl get deployment frontend \
+                            -n "$K8S_NAMESPACE" \
+                            -o jsonpath='{.spec.template.spec.containers[0].image}')
+
+                        test "$ACTUAL_BACKEND" = "$BACKEND_IMAGE:$IMAGE_TAG"
+                        test "$ACTUAL_FRONTEND" = "$FRONTEND_IMAGE:$IMAGE_TAG"
+
+                        echo "Backend image verified: $ACTUAL_BACKEND"
+                        echo "Frontend image verified: $ACTUAL_FRONTEND"
+
+                        echo "Checking Kubernetes pods..."
+
+                        kubectl get pods \
+                            -n "$K8S_NAMESPACE" \
+                            -o wide
+
+                        echo "Checking Kubernetes services..."
+
+                        kubectl get services \
+                            -n "$K8S_NAMESPACE"
+
+                        echo "Checking persistent storage..."
+
+                        kubectl get pvc \
+                            -n "$K8S_NAMESPACE"
+
+                        echo "Checking Helm release..."
+
+                        helm list \
+                            -n "$K8S_NAMESPACE"
 
                         helm history "$HELM_RELEASE" \
                             -n "$K8S_NAMESPACE"
 
-                        echo "Deployment verification completed"
+                        echo "================================"
+                        echo "DEPLOYMENT VERIFICATION SUCCESS"
+                        echo "================================"
                     '''
                 }
             }
@@ -542,11 +662,18 @@ pipeline {
             '''
 
             script {
-                echo "Unit tests enabled: ${params.RUN_UNIT_TESTS}"
-                echo "Integration tests enabled: ${params.RUN_INTEGRATION_TESTS}"
-                echo "Frontend tests enabled: ${params.RUN_FRONTEND_TESTS}"
-                echo "Docker push enabled: ${params.PUSH_IMAGES}"
-                echo "AWS deployment enabled: ${params.DEPLOY_TO_AWS}"
+
+                echo "================================"
+                echo "PIPELINE SUMMARY"
+                echo "================================"
+                echo "Build number: ${env.BUILD_NUMBER}"
+                echo "Image tag: ${env.IMAGE_TAG}"
+                echo "Unit tests: ${params.RUN_UNIT_TESTS}"
+                echo "Integration tests: ${params.RUN_INTEGRATION_TESTS}"
+                echo "Frontend tests: ${params.RUN_FRONTEND_TESTS}"
+                echo "Docker push: ${params.PUSH_IMAGES}"
+                echo "AWS deployment: ${params.DEPLOY_TO_AWS}"
+                echo "Lab mode: ${params.LAB_MODE}"
             }
         }
 
@@ -555,6 +682,17 @@ pipeline {
             echo '================================'
             echo 'BRIDGEWEAR PIPELINE SUCCESS'
             echo '================================'
+
+            script {
+
+                if (params.DEPLOY_TO_AWS) {
+                    echo 'Application deployed successfully to Kubernetes AWS'
+                }
+
+                if (params.LAB_MODE) {
+                    echo 'Laboratory validation only - not production approval'
+                }
+            }
         }
 
         failure {
